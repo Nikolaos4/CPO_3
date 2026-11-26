@@ -1,31 +1,7 @@
-const prisma = require("../db");
+const resultsRepository = require("../repositories/results.repository");
 
 const buildSurveyResults = async (surveyId) => {
-  const survey = await prisma.survey.findUnique({
-    where: { survey_id: surveyId },
-    include: {
-      questions: {
-        include: { options: { orderBy: { order_index: "asc" } } },
-        orderBy: { order_index: "asc" },
-      },
-      participations: {
-        orderBy: { completed_at: "asc" },
-        include: {
-          user: {
-            select: {
-              user_id: true,
-              nickname: true,
-              email: true,
-              votes: {
-                where: { option: { question: { survey_id: surveyId } } },
-                include: { option: true },
-              },
-            },
-          },
-        },
-      },
-    },
-  });
+  const survey = await resultsRepository.loadSurveySource(surveyId);
   if (!survey) return null;
 
   const counts = new Map();

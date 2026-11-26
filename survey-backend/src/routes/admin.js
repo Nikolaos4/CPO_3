@@ -1,5 +1,5 @@
 const express = require("express");
-const prisma = require("../db");
+const surveyRepository = require("../repositories/survey.repository");
 const asyncHandler = require("../utils/async-handler");
 const { requireAuth, requireAdmin } = require("../middleware/auth");
 const { closeExpiredSurveys } = require("../services/deadlines");
@@ -24,19 +24,11 @@ router.get(
       status: status || { in: ["active", "completed"] },
       ...(search ? { title: { contains: search, mode: "insensitive" } } : {}),
     };
-    const [surveys, total] = await Promise.all([
-      prisma.survey.findMany({
-        where,
-        include: {
-          creator: { select: { user_id: true, nickname: true } },
-          _count: { select: { participations: true, questions: true } },
-        },
-        orderBy: { created_at: "desc" },
-        skip,
-        take: limit,
-      }),
-      prisma.survey.count({ where }),
-    ]);
+    const { items: surveys, total } = await surveyRepository.listForAdmin({
+      where,
+      skip,
+      take: limit,
+    });
     res.json({
       items: surveys.map((survey) => ({
         ...surveyCard(survey),

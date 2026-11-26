@@ -1,6 +1,8 @@
 const express = require("express");
+const compression = require("compression");
 const config = require("./config");
 const prisma = require("./db");
+const cache = require("./cache/redis-cache");
 const authRoutes = require("./routes/auth");
 const userRoutes = require("./routes/users");
 const surveyRoutes = require("./routes/surveys");
@@ -11,6 +13,7 @@ const { notFoundHandler, errorHandler } = require("./middleware/error-handler");
 const app = express();
 
 app.disable("x-powered-by");
+app.use(compression({ threshold: config.compressionThreshold }));
 app.use((req, res, next) => {
   const origin = req.get("origin");
   if (origin && config.corsOrigins.includes(origin)) {
@@ -20,6 +23,7 @@ app.use((req, res, next) => {
       "Access-Control-Allow-Headers",
       "Authorization, Content-Type, X-Survey-Access-Token",
     );
+    res.set("Access-Control-Expose-Headers", "X-Cache, Content-Disposition");
     res.set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS");
   }
   if (req.method === "OPTIONS") return res.status(204).send();
@@ -31,7 +35,8 @@ app.get(
   "/health",
   asyncHandler(async (req, res) => {
     await prisma.$queryRaw`SELECT 1`;
-    res.json({ status: "ok", db: "connected" });
+    const cacheStatus = await cache.health();
+    res.json({ status: "ok", db: "connected", cache: cacheStatus });
   }),
 );
 

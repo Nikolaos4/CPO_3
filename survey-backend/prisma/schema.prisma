@@ -38,6 +38,7 @@ model User {
   participations Participation[]
   sessions       AuthSession[]
 
+  @@index([created_at])
   @@map("user")
 }
 
@@ -88,6 +89,7 @@ model Survey {
   @@index([creator_id, status])
   @@index([status, deadline])
   @@index([status, created_at])
+  @@index([status, is_private, created_at])
   @@map("survey")
 }
 
@@ -151,6 +153,7 @@ model Participation {
 
   @@unique([user_id, survey_id])
   @@index([survey_id])
+  @@index([survey_id, completed_at])
   @@index([user_id, completed_at])
   @@map("participation")
 }
