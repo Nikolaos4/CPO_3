@@ -1,17 +1,20 @@
-const prisma = require("../db");
+const surveyRepository = require("../repositories/survey.repository");
+const { invalidateSurvey, invalidateCatalog } = require("../cache/invalidation");
 
 const closeExpiredSurveys = async (surveyId) => {
   const now = new Date();
-  const where = {
-    status: "active",
-    deadline: { not: null, lte: now },
-  };
-  if (surveyId !== undefined) where.survey_id = surveyId;
-
-  return prisma.survey.updateMany({
-    where,
-    data: { status: "completed", completed_at: now },
-  });
+  const expired = await surveyRepository.findExpiredIds(now, surveyId);
+  const ids = expired.map((survey) => survey.survey_id);
+  const result = await surveyRepository.closeExpiredIds(ids, now);
+  if (result.count) {
+    await Promise.all([
+      invalidateCatalog(),
+      ...ids.map((id) =>
+        invalidateSurvey(id, { catalog: false, details: true, results: true }),
+      ),
+    ]);
+  }
+  return result;
 };
 
 const startDeadlineWatcher = () => {

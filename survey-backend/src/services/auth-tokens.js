@@ -1,5 +1,5 @@
-const prisma = require("../db");
 const config = require("../config");
+const sessionRepository = require("../repositories/auth-session.repository");
 const { hashToken, signAccessToken, signRefreshToken } = require("../utils/jwt");
 
 const tokenResponse = (user, sessionId, refresh_token) => ({
@@ -15,20 +15,18 @@ const tokenResponse = (user, sessionId, refresh_token) => ({
 });
 
 const createSessionAndTokens = async (user) => {
-  const session = await prisma.authSession.create({
-    data: {
-      user_id: user.user_id,
-      expires_at: new Date(Date.now() + config.jwt.refreshExpiresMs),
-    },
-  });
+  const session = await sessionRepository.create(
+    user.user_id,
+    new Date(Date.now() + config.jwt.refreshExpiresMs),
+  );
   const refreshToken = signRefreshToken({
     userId: user.user_id,
     sessionId: session.session_id,
   });
-  await prisma.authSession.update({
-    where: { session_id: session.session_id },
-    data: { refresh_token_hash: hashToken(refreshToken) },
-  });
+  await sessionRepository.updateRefresh(
+    session.session_id,
+    hashToken(refreshToken),
+  );
   return tokenResponse(user, session.session_id, refreshToken);
 };
 
@@ -37,13 +35,11 @@ const rotateRefreshToken = async (session) => {
     userId: session.user_id,
     sessionId: session.session_id,
   });
-  await prisma.authSession.update({
-    where: { session_id: session.session_id },
-    data: {
-      refresh_token_hash: hashToken(refreshToken),
-      expires_at: new Date(Date.now() + config.jwt.refreshExpiresMs),
-    },
-  });
+  await sessionRepository.updateRefresh(
+    session.session_id,
+    hashToken(refreshToken),
+    new Date(Date.now() + config.jwt.refreshExpiresMs),
+  );
   return tokenResponse(session.user, session.session_id, refreshToken);
 };
 

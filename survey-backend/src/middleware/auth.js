@@ -1,5 +1,5 @@
 const jwt = require("jsonwebtoken");
-const prisma = require("../db");
+const sessionRepository = require("../repositories/auth-session.repository");
 const { forbidden, unauthorized } = require("../utils/errors");
 const { verifyAccessToken } = require("../utils/jwt");
 
@@ -37,10 +37,7 @@ const authenticate = async (req, { optional = false } = {}) => {
   const userId = Number(payload.sub);
   if (!Number.isSafeInteger(userId)) throw unauthorized("Некорректный токен");
 
-  const session = await prisma.authSession.findUnique({
-    where: { session_id: payload.sid },
-    include: { user: { include: { role: true } } },
-  });
+  const session = await sessionRepository.findWithUser(payload.sid);
 
   if (
     !session ||

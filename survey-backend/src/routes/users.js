@@ -1,5 +1,8 @@
 const express = require("express");
-const prisma = require("../db");
+const userRepository = require("../repositories/user.repository");
+const surveyRepository = require("../repositories/survey.repository");
+const participationRepository = require("../repositories/participation.repository");
+const voteRepository = require("../repositories/vote.repository");
 const asyncHandler = require("../utils/async-handler");
 const { requireAuth, requireAdmin } = require("../middleware/auth");
 const { closeExpiredSurveys } = require("../services/deadlines");
@@ -18,13 +21,10 @@ router.get(
   "/me",
   asyncHandler(async (req, res) => {
     const userId = req.auth.user.user_id;
-    const [createdCount, completedCount] = await Promise.all([
-      prisma.survey.count({ where: { creator_id: userId } }),
-      prisma.participation.count({ where: { user_id: userId } }),
-    ]);
+    const stats = await userRepository.profileStats(userId);
     res.json({
       ...publicUser(req.auth.user),
-      stats: { created_count: createdCount, completed_count: completedCount },
+      stats,
     });
   }),
 );
@@ -46,19 +46,11 @@ router.get(
       ...(search ? { title: { contains: search, mode: "insensitive" } } : {}),
     };
 
-    const [surveys, total] = await Promise.all([
-      prisma.survey.findMany({
-        where,
-        include: {
-          creator: { select: { user_id: true, nickname: true } },
-          _count: { select: { participations: true, questions: true } },
-        },
-        orderBy: { created_at: "desc" },
-        skip,
-        take: limit,
-      }),
-      prisma.survey.count({ where }),
-    ]);
+    const { items: surveys, total } = await surveyRepository.listOwned({
+      where,
+      skip,
+      take: limit,
+    });
 
     res.json({
       items: surveys.map((survey) => ({
@@ -84,43 +76,17 @@ router.get(
         : {}),
     };
 
-    const [participations, total] = await Promise.all([
-      prisma.participation.findMany({
-        where,
-        include: {
-          survey: {
-            include: {
-              creator: { select: { user_id: true, nickname: true } },
-              questions: {
-                include: { options: { orderBy: { order_index: "asc" } } },
-                orderBy: { order_index: "asc" },
-              },
-              _count: { select: { participations: true } },
-            },
-          },
-        },
-        orderBy: { completed_at: "desc" },
-        skip,
-        take: limit,
-      }),
-      prisma.participation.count({ where }),
-    ]);
+    const { items: participations, total } = await participationRepository.listForUser({
+      where,
+      skip,
+      take: limit,
+    });
 
     const surveyIds = participations.map((item) => item.survey_id);
-    const votes = surveyIds.length
-      ? await prisma.vote.findMany({
-          where: {
-            user_id: userId,
-            option: { question: { survey_id: { in: surveyIds } } },
-          },
-          include: { option: true },
-        })
-      : [];
+    const votes = await voteRepository.findUserVotesForSurveys(userId, surveyIds);
     const votesBySurvey = new Map();
     for (const vote of votes) {
-      const surveyId = participations.find((item) =>
-        item.survey.questions.some((question) => question.question_id === vote.option.question_id),
-      )?.survey_id;
+      const surveyId = vote.option.question.survey_id;
       if (!surveyId) continue;
       if (!votesBySurvey.has(surveyId)) votesBySurvey.set(surveyId, []);
       votesBySurvey.get(surveyId).push(vote);
@@ -154,19 +120,11 @@ router.get(
           ],
         }
       : {};
-    const [users, total] = await Promise.all([
-      prisma.user.findMany({
-        where,
-        include: {
-          role: true,
-          _count: { select: { surveys: true, participations: true } },
-        },
-        orderBy: { created_at: "desc" },
-        skip,
-        take: limit,
-      }),
-      prisma.user.count({ where }),
-    ]);
+    const { items: users, total } = await userRepository.list({
+      where,
+      skip,
+      take: limit,
+    });
     res.json({
       items: users.map((user) => ({
         ...publicUser(user),
@@ -186,23 +144,10 @@ const setActive = (isActive) =>
     if (!isActive && userId === req.auth.user.user_id) {
       throw badRequest("Администратор не может заблокировать собственный аккаунт");
     }
-    const user = await prisma.user.findUnique({ where: { user_id: userId } });
+    const user = await userRepository.findById(userId);
     if (!user) throw notFound("Пользователь не найден");
 
-    const updated = await prisma.$transaction(async (tx) => {
-      const result = await tx.user.update({
-        where: { user_id: userId },
-        data: { is_active: isActive },
-        include: { role: true },
-      });
-      if (!isActive) {
-        await tx.authSession.updateMany({
-          where: { user_id: userId, revoked_at: null },
-          data: { revoked_at: new Date(), refresh_token_hash: null },
-        });
-      }
-      return result;
-    });
+    const updated = await userRepository.setActive(userId, isActive);
     res.json(publicUser(updated));
   });
 

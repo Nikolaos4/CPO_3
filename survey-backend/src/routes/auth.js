@@ -2,7 +2,8 @@ const crypto = require("crypto");
 const express = require("express");
 const bcrypt = require("bcrypt");
 const jwt = require("jsonwebtoken");
-const prisma = require("../db");
+const userRepository = require("../repositories/user.repository");
+const sessionRepository = require("../repositories/auth-session.repository");
 const asyncHandler = require("../utils/async-handler");
 const { requireAuth } = require("../middleware/auth");
 const { createSessionAndTokens, rotateRefreshToken } = require("../services/auth-tokens");
@@ -29,27 +30,17 @@ router.post(
   "/register",
   asyncHandler(async (req, res) => {
     const { email, password, nickname } = credentials(req.body, { registration: true });
-    const existing = await prisma.user.findFirst({
-      where: { OR: [{ email }, { nickname }] },
-      select: { email: true, nickname: true },
-    });
+    const existing = await userRepository.findRegistrationConflict(email, nickname);
     if (existing?.email === email) throw conflict("Пользователь с таким email уже существует");
     if (existing?.nickname === nickname) throw conflict("Этот nickname уже занят");
 
-    const role = await prisma.role.upsert({
-      where: { role_name: "user" },
-      update: {},
-      create: { role_name: "user" },
-    });
+    const role = await userRepository.ensureRole("user");
     const passwordHash = await bcrypt.hash(password, 12);
-    const user = await prisma.user.create({
-      data: {
-        nickname,
-        email,
-        password_hash: passwordHash,
-        role_id: role.role_id,
-      },
-      include: { role: true },
+    const user = await userRepository.create({
+      nickname,
+      email,
+      password_hash: passwordHash,
+      role_id: role.role_id,
     });
     const tokens = await createSessionAndTokens(user);
     res.status(201).json({ user: publicUser(user), ...tokens });
@@ -60,10 +51,7 @@ router.post(
   "/login",
   asyncHandler(async (req, res) => {
     const { email, password } = credentials(req.body);
-    const user = await prisma.user.findUnique({
-      where: { email },
-      include: { role: true },
-    });
+    const user = await userRepository.findByEmailWithRole(email);
     if (!user || !(await bcrypt.compare(password, user.password_hash))) {
       throw unauthorized("Неверный email или пароль");
     }
@@ -94,10 +82,7 @@ router.post(
       throw unauthorized("Некорректный тип токена");
     }
 
-    const session = await prisma.authSession.findUnique({
-      where: { session_id: payload.sid },
-      include: { user: { include: { role: true } } },
-    });
+    const session = await sessionRepository.findWithUser(payload.sid);
     if (
       !session ||
       session.user_id !== Number(payload.sub) ||
@@ -115,10 +100,7 @@ router.post(
       actualHash.length !== expectedHash.length ||
       !crypto.timingSafeEqual(actualHash, expectedHash)
     ) {
-      await prisma.authSession.update({
-        where: { session_id: session.session_id },
-        data: { revoked_at: new Date() },
-      });
+      await sessionRepository.revoke(session.session_id);
       throw unauthorized("Refresh-токен уже использован или отозван");
     }
 
@@ -131,10 +113,7 @@ router.post(
   "/logout",
   requireAuth,
   asyncHandler(async (req, res) => {
-    await prisma.authSession.update({
-      where: { session_id: req.auth.session.session_id },
-      data: { revoked_at: new Date(), refresh_token_hash: null },
-    });
+    await sessionRepository.revoke(req.auth.session.session_id);
     res.status(204).send();
   }),
 );

@@ -1,7 +1,16 @@
 const express = require("express");
 const bcrypt = require("bcrypt");
-const prisma = require("../db");
 const config = require("../config");
+const cache = require("../cache/redis-cache");
+const cacheKeys = require("../cache/keys");
+const {
+  invalidateCatalog,
+  invalidateSurvey,
+  invalidateUserSurvey,
+} = require("../cache/invalidation");
+const surveyRepository = require("../repositories/survey.repository");
+const participationRepository = require("../repositories/participation.repository");
+const voteRepository = require("../repositories/vote.repository");
 const asyncHandler = require("../utils/async-handler");
 const { requireAuth, optionalAuth } = require("../middleware/auth");
 const { closeExpiredSurveys } = require("../services/deadlines");
@@ -34,21 +43,16 @@ const {
 
 const router = express.Router();
 
-const detailInclude = {
-  creator: { select: { user_id: true, nickname: true } },
-  questions: {
-    include: { options: { orderBy: { order_index: "asc" } } },
-    orderBy: { order_index: "asc" },
-  },
-  _count: { select: { participations: true } },
+const loadSurvey = async (id, include) => {
+  await closeExpiredSurveys(id);
+  const survey = await surveyRepository.findById(id, include);
+  if (!survey) throw notFound("Опрос не найден");
+  return survey;
 };
 
-const loadSurvey = async (id, include = detailInclude) => {
+const loadSurveyMeta = async (id) => {
   await closeExpiredSurveys(id);
-  const survey = await prisma.survey.findUnique({
-    where: { survey_id: id },
-    include,
-  });
+  const survey = await surveyRepository.findAccessMeta(id);
   if (!survey) throw notFound("Опрос не найден");
   return survey;
 };
@@ -58,9 +62,7 @@ const ensureActive = (survey) => {
 };
 
 const participationFor = (surveyId, userId) =>
-  prisma.participation.findUnique({
-    where: { user_id_survey_id: { user_id: userId, survey_id: surveyId } },
-  });
+  participationRepository.findByUserAndSurvey(userId, surveyId);
 
 router.get(
   "/",
@@ -90,23 +92,26 @@ router.get(
       orderBy = { created_at: "desc" };
     }
 
-    const [surveys, total] = await Promise.all([
-      prisma.survey.findMany({
-        where,
-        include: {
-          creator: { select: { user_id: true, nickname: true } },
-          _count: { select: { participations: true } },
-        },
-        orderBy,
-        skip,
-        take: limit,
-      }),
-      prisma.survey.count({ where }),
-    ]);
-    res.json({
+    const key = cacheKeys.catalog({ filter, search, page, limit });
+    const cached = await cache.getJson(key);
+    if (cached) {
+      res.set("X-Cache", "HIT");
+      return res.json(cached);
+    }
+
+    const { items: surveys, total } = await surveyRepository.listCatalog({
+      where,
+      orderBy,
+      skip,
+      take: limit,
+    });
+    const payload = {
       items: surveys.map(surveyCard),
       pagination: paginationMeta({ page, limit, total }),
-    });
+    };
+    await cache.setJson(key, payload, config.cache.catalogTtlSeconds);
+    res.set("X-Cache", "MISS");
+    res.json(payload);
   }),
 );
 
@@ -117,21 +122,19 @@ router.post(
     const publish = optionalBoolean(req.body?.publish, "publish", false);
     const input = normalizeSurveyInput(req.body, { publishing: publish });
     const passwordHash = input.password ? await bcrypt.hash(input.password, 12) : null;
-    const survey = await prisma.survey.create({
-      data: {
-        creator_id: req.auth.user.user_id,
-        title: input.title,
-        short_description: input.short_description,
-        full_description: input.full_description,
-        is_private: input.is_private,
-        password_hash: input.is_private ? passwordHash : null,
-        is_anonymous: input.is_anonymous,
-        deadline: input.deadline,
-        status: publish ? "active" : "draft",
-        questions: nestedQuestions(input.questions),
-      },
-      include: detailInclude,
+    const survey = await surveyRepository.create({
+      creator_id: req.auth.user.user_id,
+      title: input.title,
+      short_description: input.short_description,
+      full_description: input.full_description,
+      is_private: input.is_private,
+      password_hash: input.is_private ? passwordHash : null,
+      is_anonymous: input.is_anonymous,
+      deadline: input.deadline,
+      status: publish ? "active" : "draft",
+      questions: nestedQuestions(input.questions),
     });
+    if (publish) await invalidateCatalog();
     res.status(201).json({ ...survey, password_hash: undefined, is_owner: true });
   }),
 );
@@ -141,7 +144,7 @@ router.get(
   requireAuth,
   asyncHandler(async (req, res) => {
     const id = parsePositiveInt(req.params.id, "id");
-    const survey = await loadSurvey(id);
+    const survey = await loadSurveyMeta(id);
     const userId = req.auth.user.user_id;
     const isOwner = survey.creator_id === userId;
     const participation = await participationFor(id, userId);
@@ -174,19 +177,30 @@ router.get(
       });
     }
 
-    const votes = await prisma.vote.findMany({
-      where: { user_id: userId, option: { question: { survey_id: id } } },
-      include: { option: true },
-    });
-    const { password_hash, ...safeSurvey } = survey;
-    res.json({
+    const key = cacheKeys.surveyDetail(id, userId);
+    const cached = await cache.getJson(key);
+    if (cached) {
+      res.set("X-Cache", "HIT");
+      return res.json(cached);
+    }
+
+    const [detail, votes] = await Promise.all([
+      surveyRepository.findById(id),
+      voteRepository.findUserSurveyVotes(userId, id),
+    ]);
+    if (!detail) throw notFound("Опрос не найден");
+    const { password_hash, ...safeSurvey } = detail;
+    const payload = {
       ...safeSurvey,
-      participants_count: survey._count.participations,
+      participants_count: detail._count.participations,
       requires_password: false,
       is_owner: isOwner,
       is_completed_by_me: Boolean(participation),
       my_answers: answerMap(votes),
-    });
+    };
+    await cache.setJson(key, payload, config.cache.surveyTtlSeconds);
+    res.set("X-Cache", "MISS");
+    res.json(payload);
   }),
 );
 
@@ -195,7 +209,7 @@ router.post(
   requireAuth,
   asyncHandler(async (req, res) => {
     const id = parsePositiveInt(req.params.id, "id");
-    const survey = await loadSurvey(id, undefined);
+    const survey = await loadSurveyMeta(id);
     ensureActive(survey);
     if (!survey.is_private) throw badRequest("Опрос является публичным");
     requireObject(req.body);
@@ -230,23 +244,17 @@ router.put(
     if (!input.is_private) passwordHash = null;
     else if (input.password) passwordHash = await bcrypt.hash(input.password, 12);
 
-    const survey = await prisma.$transaction(async (tx) => {
-      await tx.question.deleteMany({ where: { survey_id: id } });
-      return tx.survey.update({
-        where: { survey_id: id },
-        data: {
-          title: input.title,
-          short_description: input.short_description,
-          full_description: input.full_description,
-          is_private: input.is_private,
-          password_hash: passwordHash,
-          is_anonymous: input.is_anonymous,
-          deadline: input.deadline,
-          questions: nestedQuestions(input.questions),
-        },
-        include: detailInclude,
-      });
+    const survey = await surveyRepository.replaceDraft(id, {
+      title: input.title,
+      short_description: input.short_description,
+      full_description: input.full_description,
+      is_private: input.is_private,
+      password_hash: passwordHash,
+      is_anonymous: input.is_anonymous,
+      deadline: input.deadline,
+      questions: nestedQuestions(input.questions),
     });
+    await invalidateSurvey(id, { catalog: false, details: true, results: false });
     const { password_hash, ...safeSurvey } = survey;
     res.json({ ...safeSurvey, is_owner: true });
   }),
@@ -261,11 +269,12 @@ router.post(
     if (survey.creator_id !== req.auth.user.user_id) throw forbidden("Это не ваш опрос");
     if (survey.status !== "draft") throw conflict("Опубликовать можно только черновик");
     assertPublishableSurvey(survey);
-    const updated = await prisma.survey.update({
-      where: { survey_id: id },
-      data: { status: "active" },
-      include: detailInclude,
-    });
+    const updated = await surveyRepository.update(
+      id,
+      { status: "active" },
+      surveyRepository.detailInclude,
+    );
+    await invalidateSurvey(id);
     const { password_hash, ...safeSurvey } = updated;
     res.json({ ...safeSurvey, is_owner: true });
   }),
@@ -280,10 +289,11 @@ router.post(
     if (survey.creator_id !== req.auth.user.user_id) throw forbidden("Это не ваш опрос");
     if (survey.status !== "active") throw conflict("Закрыть можно только активный опрос");
     const completedAt = new Date();
-    const updated = await prisma.survey.update({
-      where: { survey_id: id },
-      data: { status: "completed", completed_at: completedAt },
+    const updated = await surveyRepository.update(id, {
+      status: "completed",
+      completed_at: completedAt,
     });
+    await invalidateSurvey(id);
     res.json({ survey_id: updated.survey_id, status: updated.status, completed_at: completedAt });
   }),
 );
@@ -300,7 +310,8 @@ router.delete(
     if (!isOwner && survey.status === "draft") {
       throw forbidden("Администратор не может удалять чужие черновики");
     }
-    await prisma.survey.delete({ where: { survey_id: id } });
+    await surveyRepository.remove(id);
+    await invalidateSurvey(id);
     res.status(204).send();
   }),
 );
@@ -355,28 +366,8 @@ router.post(
     });
 
     const userId = req.auth.user.user_id;
-    await prisma.$transaction(
-      async (tx) => {
-        const current = await tx.survey.findUnique({ where: { survey_id: id } });
-        if (!current || current.status !== "active" || (current.deadline && current.deadline <= new Date())) {
-          throw conflict("Опрос больше не активен");
-        }
-        const completed = await tx.participation.findUnique({
-          where: { user_id_survey_id: { user_id: userId, survey_id: id } },
-        });
-        if (completed) throw conflict("Опрос уже пройден");
-        for (const answer of answers) {
-          const allOptionIds = answer.question.options.map((option) => option.option_id);
-          await tx.vote.deleteMany({
-            where: { user_id: userId, option_id: { in: allOptionIds } },
-          });
-          await tx.vote.createMany({
-            data: answer.optionIds.map((optionId) => ({ user_id: userId, option_id: optionId })),
-          });
-        }
-      },
-      { isolationLevel: "Serializable" },
-    );
+    await voteRepository.replaceAnswers({ surveyId: id, userId, answers });
+    await invalidateUserSurvey(id, userId);
     res.json({ answers: answers.map(({ questionId, optionIds }) => ({ question_id: questionId, option_ids: optionIds })) });
   }),
 );
@@ -390,9 +381,8 @@ router.delete(
     const optionIds = survey.questions.flatMap((question) =>
       question.options.map((option) => option.option_id),
     );
-    await prisma.vote.deleteMany({
-      where: { user_id: req.auth.user.user_id, option_id: { in: optionIds } },
-    });
+    await voteRepository.deleteUserSurveyVotes(req.auth.user.user_id, optionIds);
+    await invalidateUserSurvey(id, req.auth.user.user_id);
     res.status(204).send();
   }),
 );
@@ -404,32 +394,12 @@ router.post(
     const id = parsePositiveInt(req.params.id, "id");
     const survey = await loadAnswerableSurvey(req, id);
     const userId = req.auth.user.user_id;
-    const result = await prisma.$transaction(
-      async (tx) => {
-        const current = await tx.survey.findUnique({ where: { survey_id: id } });
-        if (!current || current.status !== "active" || (current.deadline && current.deadline <= new Date())) {
-          throw conflict("Опрос больше не активен");
-        }
-        const existing = await tx.participation.findUnique({
-          where: { user_id_survey_id: { user_id: userId, survey_id: id } },
-        });
-        if (existing) throw conflict("Опрос уже пройден");
-
-        const votes = await tx.vote.findMany({
-          where: { user_id: userId, option: { question: { survey_id: id } } },
-          include: { option: true },
-        });
-        const answered = new Set(votes.map((vote) => vote.option.question_id));
-        const missing = survey.questions
-          .filter((question) => !answered.has(question.question_id))
-          .map((question) => question.question_id);
-        if (missing.length) {
-          throw badRequest("Необходимо ответить на все вопросы", { missing_question_ids: missing });
-        }
-        return tx.participation.create({ data: { user_id: userId, survey_id: id } });
-      },
-      { isolationLevel: "Serializable" },
-    );
+    const result = await participationRepository.completeSurvey({
+      surveyId: id,
+      userId,
+      expectedQuestionIds: survey.questions.map((question) => question.question_id),
+    });
+    await invalidateSurvey(id);
     res.status(201).json(result);
   }),
 );
@@ -439,13 +409,21 @@ router.get(
   requireAuth,
   asyncHandler(async (req, res) => {
     const id = parsePositiveInt(req.params.id, "id");
-    await closeExpiredSurveys(id);
-    const result = await buildSurveyResults(id);
-    if (!result) throw notFound("Опрос не найден");
-    if (result.survey.creator_id !== req.auth.user.user_id) {
+    const survey = await loadSurveyMeta(id);
+    if (survey.creator_id !== req.auth.user.user_id) {
       throw forbidden("Результаты доступны только создателю опроса");
     }
-    if (result.survey.status === "draft") throw conflict("У черновика ещё нет результатов");
+    if (survey.status === "draft") throw conflict("У черновика ещё нет результатов");
+    const key = cacheKeys.results(id);
+    const cached = await cache.getJson(key);
+    if (cached) {
+      res.set("X-Cache", "HIT");
+      return res.json(cached);
+    }
+    const result = await buildSurveyResults(id);
+    if (!result) throw notFound("Опрос не найден");
+    await cache.setJson(key, result.payload, config.cache.resultsTtlSeconds);
+    res.set("X-Cache", "MISS");
     res.json(result.payload);
   }),
 );
@@ -457,17 +435,23 @@ router.get(
   requireAuth,
   asyncHandler(async (req, res) => {
     const id = parsePositiveInt(req.params.id, "id");
-    await closeExpiredSurveys(id);
-    const result = await buildSurveyResults(id);
-    if (!result) throw notFound("Опрос не найден");
-    if (result.survey.creator_id !== req.auth.user.user_id) {
+    const survey = await loadSurveyMeta(id);
+    if (survey.creator_id !== req.auth.user.user_id) {
       throw forbidden("Экспорт доступен только создателю опроса");
     }
-    if (result.survey.status !== "completed") {
+    if (survey.status !== "completed") {
       throw conflict("Экспорт доступен только после завершения опроса");
     }
+    const key = cacheKeys.results(id);
+    let payload = await cache.getJson(key);
+    if (!payload) {
+      const result = await buildSurveyResults(id);
+      if (!result) throw notFound("Опрос не найден");
+      payload = result.payload;
+      await cache.setJson(key, payload, config.cache.resultsTtlSeconds);
+    }
     const rows = [["question_id", "question", "option_id", "option", "votes_count"]];
-    for (const question of result.payload.questions) {
+    for (const question of payload.questions) {
       for (const option of question.options) {
         rows.push([
           question.question_id,
