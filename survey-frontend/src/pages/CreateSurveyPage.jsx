@@ -4,6 +4,7 @@ import { useNavigate } from "react-router-dom";
 import { api } from "../api/client.js";
 import Input from "../components/ui/Input.jsx";
 import Button from "../components/ui/Button.jsx";
+import { useQueryClient } from "@tanstack/react-query";
 
 const emptyQuestion = () => ({
   text: "",
@@ -13,6 +14,7 @@ const emptyQuestion = () => ({
 
 export default function CreateSurveyPage() {
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const [form, setForm] = useState({
     title: "",
     short_description: "",
@@ -114,6 +116,8 @@ export default function CreateSurveyPage() {
         })),
       };
       await api.createSurvey(payload);
+      queryClient.invalidateQueries({ queryKey: ["mySurveys"] });
+      queryClient.invalidateQueries({ queryKey: ["surveys"] });
       navigate("/created", { replace: true });
     } catch (err) {
       setError(err.message || "Не удалось создать опрос");

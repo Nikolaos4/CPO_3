@@ -1,16 +1,19 @@
 // survey-frontend/src/pages/SurveyPage.jsx
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
+import { useQueryClient } from "@tanstack/react-query";
 import { api } from "../api/client.js";
 import Button from "../components/ui/Button.jsx";
 import Input from "../components/ui/Input.jsx";
 
 export default function SurveyPage() {
   const { id } = useParams();
+  const queryClient = useQueryClient();
+
   const [survey, setSurvey] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [answers, setAnswers] = useState({}); // { [question_id]: [option_id, ...] }
+  const [answers, setAnswers] = useState({});
   const [submitting, setSubmitting] = useState(false);
   const [completed, setCompleted] = useState(false);
 
@@ -26,7 +29,6 @@ export default function SurveyPage() {
     try {
       const data = await api.getSurvey(id, surveyToken);
       setSurvey(data);
-      // Если пользователь уже голосовал раньше — подставим его ответы
       if (data.my_answers) {
         const map = {};
         for (const a of data.my_answers) map[a.question_id] = a.option_ids;
@@ -51,7 +53,6 @@ export default function SurveyPage() {
     try {
       const res = await api.verifyPassword(id, { password });
       setSurveyToken(res.survey_access_token);
-      // После установки токена useEffect перезапустит load()
     } catch (err) {
       setPasswordError(err.message || "Неверный пароль");
     } finally {
@@ -93,6 +94,8 @@ export default function SurveyPage() {
       };
       await api.saveVotes(id, payload, surveyToken);
       await api.completeSurvey(id, surveyToken);
+      queryClient.invalidateQueries({ queryKey: ["myParticipations"] });
+      queryClient.invalidateQueries({ queryKey: ["surveys"] });
       setCompleted(true);
     } catch (err) {
       setError(err.message || "Не удалось завершить опрос");
