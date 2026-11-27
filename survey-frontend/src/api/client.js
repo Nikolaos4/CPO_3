@@ -91,7 +91,7 @@ const withQuery = (path, params = {}) => {
 };
 
 export const api = {
-  // users
+  // users (свои данные)
   getMe: () => apiFetch("/api/users/me"),
   listMyParticipations: (params = {}) =>
     apiFetch(withQuery("/api/users/me/participations", params)),
@@ -128,7 +128,7 @@ export const api = {
   verifyPassword: (id, payload) =>
     apiFetch(`/api/surveys/${id}/verify-password`, { method: "POST", body: payload }),
   getResults: (id) => apiFetch(`/api/surveys/${id}/results`),
-    downloadResultsCsv: async (id, fallbackName = "results.csv") => {
+  downloadResultsCsv: async (id, fallbackName = "results.csv") => {
     const headers = {};
     const access = tokenStore.getAccess();
     if (access) headers.Authorization = `Bearer ${access}`;
@@ -146,7 +146,6 @@ export const api = {
     }
 
     const blob = await res.blob();
-    // Попытаемся достать имя файла из Content-Disposition
     let filename = fallbackName;
     const cd = res.headers.get("Content-Disposition") || "";
     const m = cd.match(/filename="?([^"]+)"?/i);
@@ -161,4 +160,14 @@ export const api = {
     a.remove();
     URL.revokeObjectURL(url);
   },
+
+  // admin
+  adminListUsers: (params = {}) =>
+    apiFetch(withQuery("/api/users", params)),
+  adminBlockUser: (id) =>
+    apiFetch(`/api/users/${id}/block`, { method: "PATCH" }),
+  adminUnblockUser: (id) =>
+    apiFetch(`/api/users/${id}/unblock`, { method: "PATCH" }),
+  adminListSurveys: (params = {}) =>
+    apiFetch(withQuery("/api/admin/surveys", params)),
 };

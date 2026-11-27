@@ -210,4 +210,3 @@ router.patch("/:id/block", requireAdmin, setActive(false));
 router.patch("/:id/unblock", requireAdmin, setActive(true));
 
 module.exports = router;
-

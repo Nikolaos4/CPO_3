@@ -3,6 +3,7 @@ import { Routes, Route } from "react-router-dom";
 import AppLayout from "./components/layout/AppLayout.jsx";
 import SurveyLayout from "./components/layout/SurveyLayout.jsx";
 import ProtectedRoute from "./components/ProtectedRoute.jsx";
+import AdminRoute from "./components/AdminRoute.jsx";
 import CatalogPage from "./pages/CatalogPage.jsx";
 import CompletedPage from "./pages/CompletedPage.jsx";
 import CreatedPage from "./pages/CreatedPage.jsx";
@@ -13,6 +14,8 @@ import RegisterPage from "./pages/RegisterPage.jsx";
 import NotFoundPage from "./pages/NotFoundPage.jsx";
 import ProfilePage from "./pages/ProfilePage.jsx";
 import SurveyResultsPage from "./pages/SurveyResultsPage.jsx";
+import AdminUsersPage from "./pages/AdminUsersPage.jsx";
+import AdminSurveysPage from "./pages/AdminSurveysPage.jsx";
 
 export default function App() {
   return (
@@ -30,6 +33,14 @@ export default function App() {
           <Route path="/create" element={<CreateSurveyPage />} />
           <Route path="/profile" element={<ProfilePage />} />
           <Route path="/surveys/:id/results" element={<SurveyResultsPage />} />
+        </Route>
+      </Route>
+
+      {/* Страницы только для админа */}
+      <Route element={<AdminRoute />}>
+        <Route element={<AppLayout />}>
+          <Route path="/admin/users" element={<AdminUsersPage />} />
+          <Route path="/admin/surveys" element={<AdminSurveysPage />} />
         </Route>
       </Route>
 

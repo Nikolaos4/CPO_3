@@ -4,15 +4,21 @@ import Logo from "./Logo.jsx";
 import Icon from "../ui/Icon.jsx";
 import { useAuth } from "../../context/AuthContext.jsx";
 
-const NAV = [
-  { to: "/", label: "Главная", icon: "home", end: true },
-  { to: "/completed", label: "Пройденные опросы", icon: "checkSquare", protected: true },
-  { to: "/created", label: "Созданные опросы", icon: "pencil", protected: true },
-];
-
 export default function AppLayout() {
   const { user, isAuthenticated, logout } = useAuth();
   const navigate = useNavigate();
+  const isAdmin = user?.role === "admin";
+
+  const NAV = [
+    { to: "/", label: "Главная", icon: "home", end: true },
+    { to: "/completed", label: "Пройденные опросы", icon: "checkSquare", protected: true },
+    { to: "/created", label: "Созданные опросы", icon: "pencil", protected: true },
+  ];
+
+  const ADMIN_NAV = [
+    { to: "/admin/users", label: "Пользователи", icon: "users" },
+    { to: "/admin/surveys", label: "Все опросы", icon: "chart" },
+  ];
 
   const handleLogout = async () => {
     await logout();
@@ -38,6 +44,24 @@ export default function AppLayout() {
               </NavLink>
             );
           })}
+
+          {isAdmin && (
+            <>
+              <div className="nav__divider" style={{ margin: "12px 0 4px", fontSize: 12, color: "var(--c-text-soft, #888)", padding: "0 12px" }}>
+                Администрирование
+              </div>
+              {ADMIN_NAV.map((item) => (
+                <NavLink
+                  key={item.to}
+                  to={item.to}
+                  className={({ isActive }) => `nav__link${isActive ? " nav__link--active" : ""}`}
+                >
+                  <Icon name={item.icon} />
+                  {item.label}
+                </NavLink>
+              ))}
+            </>
+          )}
         </nav>
 
         <div className="sidebar__user">
