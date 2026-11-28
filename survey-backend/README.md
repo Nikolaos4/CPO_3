@@ -4,7 +4,16 @@ REST API учебного сервиса опросов на Node.js, Express, P
 
 ## Запуск
 
-Требования: Node.js 20+, PostgreSQL и Redis.
+Требования: Node.js 20+, Redis и PostgreSQL 16 — локальный либо запущенный через Docker.
+
+Запуск только PostgreSQL в Docker:
+
+```bash
+docker compose up -d postgres
+docker compose ps
+```
+
+Compose создаёт PostgreSQL 16 на `localhost:5432`, базу `survey_db` и постоянный volume для данных. Параметры совпадают с `DATABASE_URL` из `.env.example`. Остановить контейнер можно командой `docker compose down`; данные при этом сохранятся.
 
 На macOS Redis устанавливается и запускается так:
 
@@ -235,4 +244,6 @@ npm run prisma:generate   # сгенерировать Prisma Client
 npm run prisma:seed       # заполнить тестовыми данными
 npm run prisma:validate   # проверить Prisma-схему
 npm run check             # проверить синтаксис точки входа
+docker compose up -d postgres # запустить PostgreSQL в Docker
+docker compose down          # остановить PostgreSQL, сохранив данные
 ```
