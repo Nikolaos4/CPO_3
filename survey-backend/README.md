@@ -66,7 +66,7 @@ X-Cache: HIT
 
 JSON-ответы размером от 1024 байт автоматически сжимаются Gzip middleware `compression`. Все списочные endpoint’ы используют пагинацию: по умолчанию 20 записей, максимум 100.
 
-Подробный перечень выполненных изменений находится в [OPTIMIZATION_REPORT.md](./OPTIMIZATION_REPORT.md), а короткая памятка для подготовки — в [PREP_GUIDE.md](./PREP_GUIDE.md).
+Подробный перечень выполненных изменений находится в [OPTIMIZATION_REPORT.md](./OPTIMIZATION_REPORT.md), краткая памятка по оптимизации — в [PREP_GUIDE.md](./PREP_GUIDE.md), а общая шпаргалка для защиты — в [DEFENSE_CHEATSHEET.md](./DEFENSE_CHEATSHEET.md).
 
 ## Авторизация
 
